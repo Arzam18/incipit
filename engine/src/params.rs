@@ -43,6 +43,8 @@ params! {
     // RFP margin taken off at an improving node (cp), sized separately from
     // the per-depth margin RfpMargin.
     RfpImp = "RfpImp", 51, 0, 150, 6;
+    // Floor on the net RFP margin (cp) after improving and uncertainty terms.
+    RfpMinMargin = "RfpMinMargin", 15, 0, 80, 4;
     // An RFP cut returns this percentage of the way from beta to the eval
     // (50: the midpoint).
     RfpBlendPct = "RfpBlendPct", 42, 0, 100, 5;
@@ -67,7 +69,7 @@ params! {
     LmrDivX100 = "LmrDivX100", 295, 150, 350, 10;
     LmrHistDiv = "LmrHistDiv", 12243, 3000, 16000, 650;
     AspDelta = "AspDelta", 12, 3, 40, 2;
-    HistMul = "HistMul", 500, 100, 500, 20;
+    HistMul = "HistMul", 800, 100, 1200, 40;
     HistOff = "HistOff", 15, 0, 500, 25;
     HistMax = "HistMax", 2842, 1000, 4000, 150;
     // Ordering bonus for a quiet move giving direct check, on the history
@@ -327,6 +329,8 @@ params! {
     // Negative extension (-1) for a non-singular TT move at an expected cut
     // node even when tt_score < beta.
     UseSeCutNeg1 = "UseSeCutNeg1", 1, 0, 1, 0;
+    // Clamp the net RFP margin at or above RfpMinMargin.
+    UseRfpMinMargin = "UseRfpMinMargin", 1, 0, 1, 0;
 }
 
 /// A feature switch (a step-0 parameter) is on.
