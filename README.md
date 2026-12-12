@@ -1,20 +1,18 @@
 # Incipit
 
-**Incipit** is an experimental chess engine by Adam Twiss, author of [Coda](https://github.com/adamtwiss/coda). Coda (and its predecessor GoChess) was one of the first chess engines developed entirely using AI coding agents, and now plays at a high level (#5 on the CCRL 40/15 single-CPU list, as of September 2026).
+**Incipit** is an experimental chess engine by Adam Twiss, author of [Coda](https://github.com/adamtwiss/coda). Coda, and its predecessor GoChess, were some of the first chess engines developed entirely using AI coding agents. Coda is one of the strongest chess engines - #5 on the CCRL 40/15 single-CPU list, as of September 2026.
 
-Like Coda, Incipit is developed with AI and agent-driven coding throughout. The difference is where its knowledge comes from. Parts of Coda's development leaned heavily on studying other engines and trying similar techniques in it. Incipit takes no knowledge directly from other engines:
+Like Coda, Incipit is developed with AI and agent-driven coding throughout. The difference is where its knowledge comes from. Parts of Coda's development leaned heavily on studying other engines and trying similar techniques in it. Incipit takes no knowledge directly from other engines, and was developed with three key principles:
 
 * **No other engine's code:** Agents working on Incipit may not read any other engine's source code, commit history or documentation.
 * **No other engine's data:** No networks, tuned parameters or training data from other engines. NNUE training data comes entirely from Incipit's own self-play, over multiple generations (bootstrapped from a minimal material and mobility eval).
 * **General knowledge is fine:** Well-established techniques (null-move pruning, reverse futility pruning, NNUE and so on) are used as described in the public literature, such as the Chess Programming Wiki and academic papers.
 
-These rules are all codified and enforced in `CLAUDE.md`.
+These rules are all codified and enforced in `CLAUDE.md`. These restrictions govern what the agents can consult whilst working; they can't undo any knowledge that was embedded in the language models themselves during their training. Language models have advanced a great deal since Coda started, and Incipit is a test of how far this approach can go. The aim is to make Incipit as clean an AI-developed engine as possible.
 
-Language models doing the work were almost certainly trained on much of that same literature, and potentially on public engine source code too. These rules can't undo what a model learned during its training; they govern what the agents are given and allowed to consult while working. Language models have advanced a great deal since Coda started, and Incipit is a test of how far this approach can go.
+**The name:** The Coda name was an acronym (Chess Optimized Developed Agentically), but in music, a *coda* is also the closing passage of a piece, and an *incipit* is its opening. The name Incipit reflects that it starts afresh, from nothing.
 
-**The name:** The Coda name was an acronym, but in music, a *coda* is also the closing passage of a piece, and an *incipit* is its opening. The name reflects that Incipit starts afresh, from nothing.
-
-**Status:** Incipit is an experiment that is still developing quickly. Version 0.6.0 is its second public release, for testers and rating lists (0.5.0 was the first). Expect regular releases as its search improves and its networks grow with more self-play data.
+**Status:** Incipit is an experiment that is still developing quickly. Expect regular releases as its search improves and its networks grow with more self-play data.
 
 **License:** Incipit is open-source and licensed under GPLv3 (or later).
 
@@ -37,7 +35,7 @@ The x86-64 builds need AVX2 and BMI2 (Intel Haswell or AMD Zen 1 and later). Fas
 
 ## Features
 
-* **Evaluation:** an NNUE network trained only on Incipit's own self-play games (about 33 billion positions so far, published as the [incipit-data](https://huggingface.co/datasets/adamtwiss/incipit-data) dataset). Its inputs are piece-square features in 16 king buckets (mirrored), plus pawn-pair and threat features (which pieces attack which); then a 1024-wide feature transformer with pairwise activation, hidden layers of 16 and 16, and 6 output buckets by material.
+* **Evaluation:** an NNUE network trained only on Incipit's own self-play games (about 67 billion positions so far, published as the [incipit-data](https://huggingface.co/datasets/adamtwiss/incipit-data) dataset). Its inputs are piece-square features in 16 king buckets (mirrored), plus pawn-pair and threat features (which pieces attack which); then a 1024-wide feature transformer with pairwise activation, hidden layers of 16 and 32 (the first passed on through both a squared and a plain clipped activation), and 6 output buckets by material.
 * **Search:** alpha-beta (principal variation search) with the usual selectivity (null-move pruning, late-move reductions, singular extensions and more), a transposition table, and Lazy SMP for multiple threads.
 * **Endgame tablebases:** Syzygy, via Fathom.
 * **Chess960** (and double Fischer random).
@@ -90,3 +88,7 @@ Incipit is built, tested and trained with these tools:
 * [Fathom](https://github.com/jdart1/Fathom) (Ronald de Man, basil00, Jon Dart): Syzygy endgame tablebase probing, vendored in `third_party/fathom`.
 
 Third-party components and their licences are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+## AI Usage
+
+Incipit is developed entirely using agentic coding tools. This was primarily done using Claude Code, but Antigravity and Codex were also tested/used.

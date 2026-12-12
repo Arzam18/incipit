@@ -45,6 +45,9 @@ params! {
     RfpImp = "RfpImp", 51, 0, 150, 6;
     // Floor on the net RFP margin (cp) after improving and uncertainty terms.
     RfpMinMargin = "RfpMinMargin", 15, 0, 80, 4;
+    // Extra RFP margin (cp) when the opponent's last move improved their
+    // static eval (static_eval + stack[ply - 1].static_eval < 0).
+    RfpOppImp = "RfpOppImp", 20, 0, 100, 5;
     // An RFP cut returns this percentage of the way from beta to the eval
     // (50: the midpoint).
     RfpBlendPct = "RfpBlendPct", 42, 0, 100, 5;
@@ -91,12 +94,11 @@ params! {
     // one ply deeper.
     HistBonusMargin = "HistBonusMargin", 48, 0, 300, 15;
     // Quiet ordering: the continuation histories (previous move, ours two plies
-    // back, and four and six plies back) weigh in at ContW/8 against the main
-    // history's 8/8 (8, 8, 4, 4: the old 1, 1, 1/2, 1/2).
+    // back, and four plies back) weigh in at ContW/8 against the main
+    // history's 8/8 (8, 8, 4: the old 1, 1, 1/2).
     ContW1 = "ContW1", 8, 0, 16, 1;
     ContW2 = "ContW2", 7, 0, 16, 1;
     ContW4 = "ContW4", 3, 0, 16, 1;
-    ContW6 = "ContW6", 3, 0, 16, 1;
     // Capture ordering: capture history / CapOrdDiv joins the victim value x 16.
     CapOrdDiv = "CapOrdDiv", 12, 4, 64, 3;
     // In-check qsearch tries quiet evasions only while fewer than this many
@@ -261,7 +263,6 @@ params! {
     UseSeeNoisy = "UseSeeNoisy", 1, 0, 1, 0;
     UseSe = "UseSe", 1, 0, 1, 0;
     UseSeDoubleExt = "UseSeDoubleExt", 1, 0, 1, 0;
-    UseMulticut = "UseMulticut", 1, 0, 1, 0;
     UseSeNegExt = "UseSeNegExt", 1, 0, 1, 0;
     UseSeNeg2 = "UseSeNeg2", 1, 0, 1, 0;
     UseLmr = "UseLmr", 1, 0, 1, 0;
@@ -302,9 +303,6 @@ params! {
     UseCheckOrder = "UseCheckOrder", 1, 0, 1, 0;
     UseGainHist = "UseGainHist", 1, 0, 1, 0;
     UseGainHistPrune = "UseGainHistPrune", 1, 0, 1, 0;
-    // Continuation history keyed by our move three plies back (prev6), at
-    // half weight in move scoring like the ply-4 table.
-    UseCont6 = "UseCont6", 1, 0, 1, 0;
     // Correction history: incremental updates toward zero residual (1) or the
     // old average toward the residual (0).
     UseCorrIncr = "UseCorrIncr", 1, 0, 1, 0;
@@ -331,6 +329,20 @@ params! {
     UseSeCutNeg1 = "UseSeCutNeg1", 1, 0, 1, 0;
     // Clamp the net RFP margin at or above RfpMinMargin.
     UseRfpMinMargin = "UseRfpMinMargin", 1, 0, 1, 0;
+    // Extra history bonus depth at a beta cutoff whose eval was <= alpha.
+    UseHistLowEval = "UseHistLowEval", 1, 0, 1, 0;
+    // Extra RFP margin when the opponent's last move improved their static eval.
+    UseRfpOppImp = "UseRfpOppImp", 1, 0, 1, 0;
+    // After an aspiration fail-high the root is searched one ply shallower
+    // per fail-high in a row (at most AspFhMax plies), back at full depth
+    // after a fail-low: the fail-high already names the move, and the
+    // repeat only has to place its score.
+    AspFhMax = "AspFhMax", 3, 0, 6, 1;
+    UseAspFhShallow = "UseAspFhShallow", 1, 0, 1, 0;
+    // At a PV node, a later move that beat alpha in its null-window search
+    // gets its full-window search one ply shallower, from depth PvFhDepth.
+    PvFhDepth = "PvFhDepth", 6, 2, 20, 1;
+    UsePvFhShallow = "UsePvFhShallow", 1, 0, 1, 0;
 }
 
 /// A feature switch (a step-0 parameter) is on.

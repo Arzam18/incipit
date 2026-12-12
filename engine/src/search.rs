@@ -86,7 +86,6 @@ pub struct Stats {
     pub se_single: u64,
     pub se_double: u64,
     pub se_negative: u64,
-    pub multicut: u64,
     pub beta_cuts: u64,
     pub cut_pos_sum: u64,
     pub cut_pos_sq_sum: u64,
@@ -198,10 +197,7 @@ impl Stats {
         );
         line(
             "Singular:",
-            format!(
-                "{} tries: +1 {}, +2 {}, -1 {}, multi-cut {}",
-                self.se_tries, self.se_single, self.se_double, self.se_negative, self.multicut
-            ),
+            format!("{} tries: +1 {}, +2 {}, -1 {}", self.se_tries, self.se_single, self.se_double, self.se_negative),
         );
         o
     }
@@ -1134,13 +1130,15 @@ impl Searcher {
             let mut fh_score = 0;
             self.pt.root_fail_low = false;
             let mut fail_lows = 0;
+            // Fail-highs in a row in this iteration.
+            let mut fh_run = 0;
             let mut s;
             self.seldepth = 0;
             loop {
                 // Lazy SMP diversity: odd helpers search one ply deeper than
                 // the iteration, so threads spread over two depths and the
                 // deeper ones fill the TT ahead of the main thread.
-                let ds = d + (self.thread_id & 1) as i32;
+                let ds = (d + (self.thread_id & 1) as i32 - fh_run).max(1);
                 s = self.negamax(root, a, b, ds, 0, false);
                 if self.stopped {
                     break;
@@ -1149,10 +1147,14 @@ impl Searcher {
                     self.stats.asp_fail_low += 1;
                     self.pt.root_fail_low = true;
                     fail_lows += 1;
+                    fh_run = 0;
                     b = (a + b) / 2;
                     a = (s - delta).max(-INF);
                 } else if s >= b {
                     self.stats.asp_fail_high += 1;
+                    if on(P::UseAspFhShallow) {
+                        fh_run = (fh_run + 1).min(tp(P::AspFhMax));
+                    }
                     b = (s + delta).min(INF);
                     if self.root_best != 0 {
                         best = self.root_best;
@@ -1595,7 +1597,6 @@ impl Searcher {
         let prev1 = if ply >= 1 { self.stack[ply - 1].cont_idx } else { 0 };
         let prev2 = if ply >= 2 { self.stack[ply - 2].cont_idx } else { 0 };
         let prev4 = if ply >= 4 { self.stack[ply - 4].cont_idx } else { 0 };
-        let prev6 = if ply >= 6 { self.stack[ply - 6].cont_idx } else { 0 };
         let static_eval;
         let mut eval;
         let mut raw_eval = -INF;
@@ -1652,6 +1653,10 @@ impl Searcher {
             } else {
                 false
             };
+        let opp_improving = !in_check
+            && ply >= 1
+            && self.stack[ply - 1].static_eval != -INF
+            && static_eval + self.stack[ply - 1].static_eval < 0;
         self.killers[ply + 1] = [0, 0];
 
         // No static pruning at the root of a null-move verification search:
@@ -1681,6 +1686,7 @@ impl Searcher {
                     0
                 };
             let mut margin = rfp_margin * depth - tp(P::RfpImp) * improving as i32
+                + if on(P::UseRfpOppImp) && opp_improving { tp(P::RfpOppImp) } else { 0 }
                 + if on(P::UseUncRfp) {
                     (eval_corr.abs().min(120) - tp(P::UncRfpMid)) * tp(P::UncRfpMul) / 16
                 } else {
@@ -1885,7 +1891,7 @@ impl Searcher {
         } else {
             stage = STAGE_NOISY;
             pos.gen(&mut list, GEN_NOISY | GEN_UNDERPROMO);
-            self.score_moves(pos, list.as_slice(), &mut scores, 0, killers, prev1, prev2, prev4, prev6, threats);
+            self.score_moves(pos, list.as_slice(), &mut scores, 0, killers, prev1, prev2, prev4, threats);
         }
         let mut best_score = -INF;
         let mut best_move = 0;
@@ -1925,7 +1931,6 @@ impl Searcher {
                         prev1,
                         prev2,
                         prev4,
-                        prev6,
                         threats,
                     );
                 } else if !skip_quiets {
@@ -1939,7 +1944,6 @@ impl Searcher {
                         prev1,
                         prev2,
                         prev4,
-                        prev6,
                         threats,
                     );
                 }
@@ -1981,7 +1985,6 @@ impl Searcher {
                             prev1,
                             prev2,
                             prev4,
-                            prev6,
                             threats,
                         );
                     }
@@ -2020,7 +2023,7 @@ impl Searcher {
             } else if mscore < (1 << 27) {
                 mscore - self.gain_order(pos, m)
             } else {
-                self.quiet_history(pos, m, [prev1, prev2, prev4, prev6], threats)
+                self.quiet_history(pos, m, [prev1, prev2, prev4], threats)
             };
             if !root && best_score > -MATE_BOUND && pos.has_non_pawns(us) {
                 if quiet {
@@ -2122,9 +2125,6 @@ impl Searcher {
                     } else {
                         self.stats.se_single += 1;
                     }
-                } else if on(P::UseMulticut) && sbeta >= beta {
-                    self.stats.multicut += 1;
-                    return sbeta;
                 } else if on(P::UseSeNegExt) && tt_score >= beta {
                     // Not singular and expected to fail high: at a cut node,
                     // where the fail-high is expected anyway, two plies less.
@@ -2233,7 +2233,10 @@ impl Searcher {
                     score = -self.negamax(&child, -alpha - 1, -alpha, d, ply + 1, !cut_node);
                 }
                 if pv_node && score > alpha && score < beta {
-                    score = -self.negamax(&child, -beta, -alpha, new_depth, ply + 1, false);
+                    // The null window already showed the move beats alpha at
+                    // full depth; the full window only has to place its score.
+                    let red = if on(P::UsePvFhShallow) && depth >= tp(P::PvFhDepth) { 1 } else { 0 };
+                    score = -self.negamax(&child, -beta, -alpha, new_depth - red, ply + 1, false);
                 }
             }
             self.hash_hist.pop();
@@ -2293,7 +2296,9 @@ impl Searcher {
         }
 
         if best_score >= beta {
-            let bdepth = depth + (best_score > beta + tp(P::HistBonusMargin)) as i32;
+            let bdepth = depth
+                + (best_score > beta + tp(P::HistBonusMargin)) as i32
+                + (on(P::UseHistLowEval) && !in_check && eval <= alpha) as i32;
             // Never negative, whatever the tuned values: a cutoff must not
             // lower its move's history (nor raise the failed ones').
             let bonus = (tp(P::HistMul) * bdepth - tp(P::HistOff)).clamp(0, tp(P::HistMax));
@@ -2303,9 +2308,9 @@ impl Searcher {
                     self.killers[ply][1] = self.killers[ply][0];
                     self.killers[ply][0] = m;
                 }
-                self.update_quiet(pos, m, bonus, prev1, prev2, prev4, prev6, threats);
+                self.update_quiet(pos, m, bonus, prev1, prev2, prev4, threats);
                 for k in 0..nq {
-                    self.update_quiet(pos, quiets[k], -bonus, prev1, prev2, prev4, prev6, threats);
+                    self.update_quiet(pos, quiets[k], -bonus, prev1, prev2, prev4, threats);
                 }
             } else {
                 let pc = pos.board[mfrom(m)] as usize;
@@ -2386,7 +2391,6 @@ impl Searcher {
         prev1: usize,
         prev2: usize,
         prev4: usize,
-        prev6: usize,
         threats: u64,
     ) {
         let pc = pos.board[mfrom(m)] as usize;
@@ -2400,9 +2404,6 @@ impl Searcher {
         }
         if prev4 != 0 {
             upd_shared(&self.sh.cont[prev4][ci], bonus);
-        }
-        if on(P::UseCont6) && prev6 != 0 {
-            upd_shared(&self.sh.cont[prev6][ci], bonus);
         }
     }
 
@@ -2423,7 +2424,6 @@ impl Searcher {
         prev1: usize,
         prev2: usize,
         prev4: usize,
-        prev6: usize,
         threats: u64,
     ) -> usize {
         let old = list.len();
@@ -2436,7 +2436,7 @@ impl Searcher {
             }
         }
         let n = list.len();
-        self.score_moves(pos, &list.as_slice()[old..n], scores, tt_move, killers, prev1, prev2, prev4, prev6, threats);
+        self.score_moves(pos, &list.as_slice()[old..n], scores, tt_move, killers, prev1, prev2, prev4, threats);
         n
     }
 
@@ -2465,18 +2465,13 @@ impl Searcher {
     }
 
     #[inline(always)]
-    fn quiet_history(&self, pos: &Position, m: Move, prev: [usize; 4], threats: u64) -> i32 {
+    fn quiet_history(&self, pos: &Position, m: Move, prev: [usize; 3], threats: u64) -> i32 {
         let pc = pos.board[mfrom(m)] as usize;
         let ci = pc * 64 + mto(m);
         self.hist[pos.stm][th(threats, mfrom(m), mto(m))][mfrom(m)][mto(m)] as i32
             + cont_w(self.sh.cont[prev[0]][ci].load(Ordering::Relaxed) as i32, tp(P::ContW1))
             + cont_w(self.sh.cont[prev[1]][ci].load(Ordering::Relaxed) as i32, tp(P::ContW2))
             + cont_w(self.sh.cont[prev[2]][ci].load(Ordering::Relaxed) as i32, tp(P::ContW4))
-            + if on(P::UseCont6) {
-                cont_w(self.sh.cont[prev[3]][ci].load(Ordering::Relaxed) as i32, tp(P::ContW6))
-            } else {
-                0
-            }
     }
 
     #[inline]
@@ -2491,7 +2486,6 @@ impl Searcher {
         prev1: usize,
         prev2: usize,
         prev4: usize,
-        prev6: usize,
         threats: u64,
     ) {
         // Squares from which each piece type of ours gives direct check to
@@ -2533,7 +2527,7 @@ impl Searcher {
             } else if m == killers[1] {
                 (1 << 27) + 1
             } else {
-                self.quiet_history(pos, m, [prev1, prev2, prev4, prev6], threats)
+                self.quiet_history(pos, m, [prev1, prev2, prev4], threats)
                     + if check_sq[pc_type(pos.board[mfrom(m)])] >> mto(m) & 1 != 0 { tp(P::CheckBonus) } else { 0 }
                     + self.gain_order(pos, m)
             };
