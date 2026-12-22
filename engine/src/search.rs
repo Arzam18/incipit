@@ -497,14 +497,14 @@ pub static TM_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// untouched. Datagen turns it off, since its labels are the printed scores.
 pub static NORMALIZE_SCORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Incipit's WDL model (datatools wdlfit on c69: 4M games, 8000 nodes a move,
-/// played by 65EBB451, whose eval scale matches ECF55D53's; fitted
-/// 2026-11-06): P(win) = 1/(1+exp((a-x)/b)),
+/// Incipit's WDL model (datatools wdlfit on cb33: 4M games from GM-book
+/// openings, 8000 nodes a move, twin games 36E4BFC8 vs 0847995E, whose eval
+/// scale matches 99D4B73F's (spread ratio 0.996 / 1.007); fitted 2026-12-21): P(win) = 1/(1+exp((a-x)/b)),
 /// P(loss) = 1/(1+exp((a+x)/b)), a and b cubic in m = clamp(material, 17, 78)
 /// / 58 (1/3/3/5/9 over both sides), x the score in the net's cp units.
 /// Refit when a promoted net's eval scale moves (calib.py fits every set).
-const WDL_A: [f64; 4] = [-167.336102, 487.154377, -533.86719, 431.701926];
-const WDL_B: [f64; 4] = [45.082779, -122.241771, 159.464892, 56.24718];
+const WDL_A: [f64; 4] = [-197.586079, 575.183777, -599.144172, 435.033859];
+const WDL_B: [f64; 4] = [53.042253, -123.826281, 147.141886, 54.291452];
 
 /// The WDL model's a and b at the position's material.
 fn wdl_ab(pos: &Position) -> (f64, f64) {
@@ -927,7 +927,8 @@ impl Searcher {
     }
 
     fn update_corr(&mut self, pos: &Position, depth: i32, diff: i32, prev1: usize, prev2: usize) {
-        let w = (depth + 1).min(tp(P::CorrUpdateCap));
+        let cap = tp(P::CorrUpdateCap);
+        let w = if on(P::UseCorrQuad) { ((depth + 1) * (depth + 1) / 3).clamp(1, cap) } else { (depth + 1).min(cap) };
         let target = diff.clamp(-tp(P::CorrDiffClamp), tp(P::CorrDiffClamp)) * CORR_GRAIN;
         let m = CORR_SIZE - 1;
         let lim = CORR_GRAIN * tp(P::CorrLimit);
@@ -1708,8 +1709,12 @@ impl Searcher {
                     beta + (eval - beta) * tp(P::RfpBlendPct) / 100
                 };
             }
-            // razoring
-            if on(P::UseRazor) && eval + tp(P::RazorBase) + tp(P::RazorMul) * depth * depth <= alpha {
+            // razoring: not when alpha is a mate score, as then every eval is
+            // far below it and a quiet shorter mate would never be searched
+            if on(P::UseRazor)
+                && (alpha < MATE_BOUND || !on(P::UseRazorMateGuard))
+                && eval + tp(P::RazorBase) + tp(P::RazorMul) * depth * depth <= alpha
+            {
                 self.stats.razor_tries += 1;
                 let v = self.qsearch(pos, alpha, alpha + 1, ply);
                 if v <= alpha {
@@ -2129,6 +2134,9 @@ impl Searcher {
                     // Not singular and expected to fail high: at a cut node,
                     // where the fail-high is expected anyway, two plies less.
                     ext = if on(P::UseSeNeg2) && cut_node { -2 } else { -1 };
+                    if on(P::UseSeSbetaNeg) && sbeta >= beta {
+                        ext -= 1;
+                    }
                     self.stats.se_negative += 1;
                 } else if on(P::UseSeCutNeg1) && cut_node {
                     // Not singular at an expected cut node even with tt_score < beta.
@@ -2785,6 +2793,21 @@ mod tests {
         let score = s.negamax(&pos, alpha, INF, 1, 1, false);
         assert_eq!(score, MATE - 2, "a futile killer must not discard Rd8#");
         assert_eq!(s.pv[1][0], mate);
+    }
+
+    /// Razoring stands back when alpha is a mate score: the quiet Rd8 gives a
+    /// shorter mate, which quiescence (captures only) would not see.
+    #[test]
+    fn razoring_does_not_hide_a_shorter_mate() {
+        crate::attacks::init();
+        crate::nnue::init();
+        let mut s = Searcher::new(1, Arc::new(AtomicBool::new(false)));
+        let pos = Position::from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1").unwrap();
+        s.killers[1] = [pos.parse_move("d1d8").unwrap(), 0];
+        s.acc[1].refresh(&pos);
+        s.lazy[1] = LazyAcc { pos, m: 0, state: ACC_DONE };
+        let alpha = MATE - 10;
+        assert_eq!(s.negamax(&pos, alpha, alpha + 1, 2, 1, false), MATE - 2);
     }
 
     /// MultiPV: the best move is unchanged by asking for more lines (here a

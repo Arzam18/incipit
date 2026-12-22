@@ -251,6 +251,8 @@ params! {
     UseTtCut = "UseTtCut", 1, 0, 1, 0;
     UseRfp = "UseRfp", 1, 0, 1, 0;
     UseRazor = "UseRazor", 1, 0, 1, 0;
+    // No razoring while alpha is a mate score.
+    UseRazorMateGuard = "UseRazorMateGuard", 1, 0, 1, 0;
     UseNmp = "UseNmp", 1, 0, 1, 0;
     UseProbcut = "UseProbcut", 1, 0, 1, 0;
     UseIir = "UseIir", 1, 0, 1, 0;
@@ -309,6 +311,9 @@ params! {
     // Continuation correction history (the previous move's piece-square).
     UseCorrCont = "UseCorrCont", 1, 0, 1, 0;
     UseCorrCont2 = "UseCorrCont2", 1, 0, 1, 0;
+    // Quadratic depth weighting for correction-history updates: dampens
+    // shallow leaf noise and gives deeper searches proportionally more weight.
+    UseCorrQuad = "UseCorrQuad", 1, 0, 1, 0;
     // LMR by the child's static eval: one ply less for a move whose child eval
     // (mover's view) is at least alpha - CevLmrMargin, one more below
     // alpha - CevLmrMore.
@@ -327,6 +332,9 @@ params! {
     // Negative extension (-1) for a non-singular TT move at an expected cut
     // node even when tt_score < beta.
     UseSeCutNeg1 = "UseSeCutNeg1", 1, 0, 1, 0;
+    // Extra negative extension (-1) when a non-singular verification also had
+    // sbeta >= beta (another move already beat beta at half depth).
+    UseSeSbetaNeg = "UseSeSbetaNeg", 1, 0, 1, 0;
     // Clamp the net RFP margin at or above RfpMinMargin.
     UseRfpMinMargin = "UseRfpMinMargin", 1, 0, 1, 0;
     // Extra history bonus depth at a beta cutoff whose eval was <= alpha.
