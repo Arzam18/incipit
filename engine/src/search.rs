@@ -3,7 +3,7 @@ use crate::nnue::{self, Acc};
 use crate::params::{on, tp, P};
 use crate::position::*;
 use crate::tt::*;
-use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -447,13 +447,13 @@ fn upd_shared(h: &AtomicI16, bonus: i32) {
 /// offset, as with the per-thread tables.
 pub struct SharedHist {
     cont: [[AtomicI16; 768]; 768],
-    corr: [[AtomicI32; CORR_SIZE]; 2],
-    corr_np: [[[AtomicI32; CORR_SIZE]; 2]; 2],
+    corr: [[AtomicI16; CORR_SIZE]; 2],
+    corr_np: [[[AtomicI16; CORR_SIZE]; 2]; 2],
     /// Continuation correction: by side to move and the previous move's
     /// piece-square (as the continuation history indexes it; 0 = none).
-    corr_cont: [[AtomicI32; 768]; 2],
+    corr_cont: [[AtomicI16; 768]; 2],
     /// The same keyed by our own move two plies back.
-    corr_cont2: [[AtomicI32; 768]; 2],
+    corr_cont2: [[AtomicI16; 768]; 2],
 }
 
 impl SharedHist {
@@ -472,7 +472,7 @@ impl SharedHist {
             .chain(self.corr_np.iter().flatten().flatten())
             .chain(self.corr_cont.iter().flatten())
             .chain(self.corr_cont2.iter().flatten())
-            .map(|x| x.load(Ordering::Relaxed).abs())
+            .map(|x| (x.load(Ordering::Relaxed) as i32).abs())
             .max()
             .unwrap();
         (c, k)
@@ -912,16 +912,16 @@ impl Searcher {
             return Self::damp(pos, raw).clamp(-MATE_BOUND + 1, MATE_BOUND - 1);
         }
         let (corr, corr_np) = (&self.sh.corr[pos.stm], &self.sh.corr_np[pos.stm]);
-        let mut c = tp(P::CorrPawnWeight) * corr[(pos.pawn_key as usize) & m].load(Ordering::Relaxed)
+        let mut c = tp(P::CorrPawnWeight) * corr[(pos.pawn_key as usize) & m].load(Ordering::Relaxed) as i32
             + tp(P::CorrNonPawnWeight)
-                * (corr_np[0][(pos.np_key[0] as usize) & m].load(Ordering::Relaxed)
-                    + corr_np[1][(pos.np_key[1] as usize) & m].load(Ordering::Relaxed));
+                * (corr_np[0][(pos.np_key[0] as usize) & m].load(Ordering::Relaxed) as i32
+                    + corr_np[1][(pos.np_key[1] as usize) & m].load(Ordering::Relaxed) as i32);
         if on(P::UseCorrCont) {
             // Row 0 (no previous move) is never updated, so it reads as 0.
-            c += tp(P::CorrContWeight) * self.sh.corr_cont[pos.stm][prev1].load(Ordering::Relaxed);
+            c += tp(P::CorrContWeight) * self.sh.corr_cont[pos.stm][prev1].load(Ordering::Relaxed) as i32;
         }
         if on(P::UseCorrCont2) {
-            c += tp(P::CorrCont2Weight) * self.sh.corr_cont2[pos.stm][prev2].load(Ordering::Relaxed);
+            c += tp(P::CorrCont2Weight) * self.sh.corr_cont2[pos.stm][prev2].load(Ordering::Relaxed) as i32;
         }
         Self::damp(pos, raw + c / (128 * CORR_GRAIN)).clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
     }
@@ -931,7 +931,7 @@ impl Searcher {
         let w = if on(P::UseCorrQuad) { ((depth + 1) * (depth + 1) / 3).clamp(1, cap) } else { (depth + 1).min(cap) };
         let target = diff.clamp(-tp(P::CorrDiffClamp), tp(P::CorrDiffClamp)) * CORR_GRAIN;
         let m = CORR_SIZE - 1;
-        let lim = CORR_GRAIN * tp(P::CorrLimit);
+        let lim = (CORR_GRAIN * tp(P::CorrLimit)).min(i16::MAX as i32);
         // Load then store, not an atomic read-modify-write: when two threads
         // update an entry at once one update is lost, which costs less.
         // UseCorrIncr: each entry moves by w/256 of the residual (diff is the
@@ -940,10 +940,10 @@ impl Searcher {
         // toward the residual, which settles at error / (1 + combined weight):
         // the correction feeds back against itself and stays short.
         let incr = on(P::UseCorrIncr);
-        let f = |e: &AtomicI32| {
-            let v = e.load(Ordering::Relaxed);
+        let f = |e: &AtomicI16| {
+            let v = e.load(Ordering::Relaxed) as i32;
             let n = if incr { v + target * w / 256 } else { (v * (256 - w) + target * w) / 256 };
-            e.store(n.clamp(-lim, lim), Ordering::Relaxed)
+            e.store(n.clamp(-lim, lim) as i16, Ordering::Relaxed)
         };
         let (corr, corr_np) = (&self.sh.corr[pos.stm], &self.sh.corr_np[pos.stm]);
         f(&corr[(pos.pawn_key as usize) & m]);
@@ -1644,7 +1644,12 @@ impl Searcher {
         self.stack[ply].static_eval = static_eval;
         // What the correction history added to the raw eval here: a large
         // correction marks a position whose static eval has been unreliable.
-        let eval_corr = if in_check || raw_eval == -INF { 0 } else { static_eval - raw_eval };
+        // The fifty-move damping is not part of it (UseCorrUndamped).
+        let eval_corr = if in_check || raw_eval == -INF {
+            0
+        } else {
+            static_eval - if on(P::UseCorrUndamped) { Self::damp(pos, raw_eval) } else { raw_eval }
+        };
         // Compare with our previous move's eval; if we were in check then, with the one before.
         let improving = !in_check
             && if ply >= 2 && self.stack[ply - 2].static_eval != -INF {
@@ -1995,14 +2000,23 @@ impl Searcher {
                     }
                     continue;
                 }
-                if scores[i] >= (1 << 28) && !pos.see_ge(list[i], tp(P::GoodCaptureSee), &see_vals()) {
-                    // A losing capture after all: it goes behind the quiets
-                    // (score_moves). The pick is undone so the list keeps
-                    // its generation order, and the pick runs again.
-                    list.as_mut_slice().swap(i, from);
-                    scores.as_mut_slice().swap(i, from);
-                    scores[from] -= 1 << 29;
-                    continue;
+                if scores[i] >= (1 << 28) {
+                    let good_bar = if on(P::UseCapSeeHist) {
+                        let cm = list[i];
+                        let ch = self.capt[pos.board[mfrom(cm)] as usize][mto(cm)][pos.captured_type(cm)] as i32;
+                        tp(P::GoodCaptureSee) - ch / tp(P::CapSeeDiv)
+                    } else {
+                        tp(P::GoodCaptureSee)
+                    };
+                    if !pos.see_ge_att(list[i], good_bar, &see_vals(), threats) {
+                        // A losing capture after all: it goes behind the quiets
+                        // (score_moves). The pick is undone so the list keeps
+                        // its generation order, and the pick runs again.
+                        list.as_mut_slice().swap(i, from);
+                        scores.as_mut_slice().swap(i, from);
+                        scores[from] -= 1 << 29;
+                        continue;
+                    }
                 }
             }
             let m = list[i];
@@ -2076,20 +2090,24 @@ impl Searcher {
                     } else {
                         -tp(P::SeeQuiet) * lmr_d * lmr_d
                     };
-                    if on(P::UseSeeQuiet) && !in_check && !pos.see_ge(m, see_bar, &see_vals()) {
+                    if on(P::UseSeeQuiet) && !in_check && !pos.see_ge_att(m, see_bar, &see_vals(), threats) {
                         self.stats.see_quiet += 1;
                         continue;
                     }
-                } else if on(P::UseSeeNoisy)
-                    && depth <= tp(P::SeeNoisyDepth)
-                    // A good capture (ordered so by its SEE against
-                    // GoodCaptureSee) passes any bar at or below that
-                    // without another exchange evaluation.
-                    && (mscore < 0 || -tp(P::SeeNoisy) * depth > tp(P::GoodCaptureSee))
-                    && !pos.see_ge(m, -tp(P::SeeNoisy) * depth, &see_vals())
-                {
-                    self.stats.see_noisy += 1;
-                    continue;
+                } else if on(P::UseSeeNoisy) && depth <= tp(P::SeeNoisyDepth) {
+                    let noisy_bar = -tp(P::SeeNoisy) * depth;
+                    let good_bar = if on(P::UseCapSeeHist) && mscore >= 0 {
+                        let ch = self.capt[pos.board[mfrom(m)] as usize][mto(m)][pos.captured_type(m)] as i32;
+                        tp(P::GoodCaptureSee) - ch / tp(P::CapSeeDiv)
+                    } else {
+                        tp(P::GoodCaptureSee)
+                    };
+                    // A good capture (ordered so by its SEE against good_bar)
+                    // passes any bar at or below that without another exchange evaluation.
+                    if (mscore < 0 || noisy_bar > good_bar) && !pos.see_ge_att(m, noisy_bar, &see_vals(), threats) {
+                        self.stats.see_noisy += 1;
+                        continue;
+                    }
                 }
             }
 
@@ -2306,7 +2324,8 @@ impl Searcher {
         if best_score >= beta {
             let bdepth = depth
                 + (best_score > beta + tp(P::HistBonusMargin)) as i32
-                + (on(P::UseHistLowEval) && !in_check && eval <= alpha) as i32;
+                // Against the node's alpha: `alpha` is the cutoff score by now.
+                + (on(P::UseHistLowEval) && !in_check && eval <= if on(P::UseLowEvalOrig) { orig_alpha } else { alpha }) as i32;
             // Never negative, whatever the tuned values: a cutoff must not
             // lower its move's history (nor raise the failed ones').
             let bonus = (tp(P::HistMul) * bdepth - tp(P::HistOff)).clamp(0, tp(P::HistMax));
@@ -2403,15 +2422,37 @@ impl Searcher {
     ) {
         let pc = pos.board[mfrom(m)] as usize;
         let ci = pc * 64 + mto(m);
-        upd(&mut self.hist[pos.stm][th(threats, mfrom(m), mto(m))][mfrom(m)][mto(m)], bonus);
+        if !on(P::UseContCoupledGrav) {
+            upd(&mut self.hist[pos.stm][th(threats, mfrom(m), mto(m))][mfrom(m)][mto(m)], bonus);
+            if prev1 != 0 {
+                upd_shared(&self.sh.cont[prev1][ci], bonus);
+            }
+            if prev2 != 0 {
+                upd_shared(&self.sh.cont[prev2][ci], bonus);
+            }
+            if prev4 != 0 {
+                upd_shared(&self.sh.cont[prev4][ci], bonus);
+            }
+            return;
+        }
+        let main_slot = &mut self.hist[pos.stm][th(threats, mfrom(m), mto(m))][mfrom(m)][mto(m)];
+        let mv = *main_slot as i32;
+        let c1 = if prev1 != 0 { self.sh.cont[prev1][ci].load(Ordering::Relaxed) as i32 } else { 0 };
+        let c2 = if prev2 != 0 { self.sh.cont[prev2][ci].load(Ordering::Relaxed) as i32 } else { 0 };
+        let c4 = if prev4 != 0 { self.sh.cont[prev4][ci].load(Ordering::Relaxed) as i32 } else { 0 };
+        let ab = bonus.abs();
+        *main_slot = (mv + bonus - mv * ab / 16384) as i16;
+        let h = (mv + cont_w(c1, tp(P::ContW1)) + cont_w(c2, tp(P::ContW2)) + cont_w(c4, tp(P::ContW4)))
+            .clamp(-32768, 32768);
+        let delta = bonus - h * ab / 32768;
         if prev1 != 0 {
-            upd_shared(&self.sh.cont[prev1][ci], bonus);
+            self.sh.cont[prev1][ci].store((c1 + delta).clamp(-16384, 16384) as i16, Ordering::Relaxed);
         }
         if prev2 != 0 {
-            upd_shared(&self.sh.cont[prev2][ci], bonus);
+            self.sh.cont[prev2][ci].store((c2 + delta).clamp(-16384, 16384) as i16, Ordering::Relaxed);
         }
         if prev4 != 0 {
-            upd_shared(&self.sh.cont[prev4][ci], bonus);
+            self.sh.cont[prev4][ci].store((c4 + delta).clamp(-16384, 16384) as i16, Ordering::Relaxed);
         }
     }
 
